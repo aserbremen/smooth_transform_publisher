@@ -5,7 +5,6 @@ from rclpy.timer import Timer
 from geometry_msgs.msg import TransformStamped
 from tf2_ros import TransformBroadcaster
 from .viewpoint_manager import ViewpointManager
-from .spline_interpolator import SplineInterpolator
 import os
 from ament_index_python.packages import get_package_share_directory
 
@@ -14,20 +13,28 @@ class SmoothTransformPublisherNode(Node):
         super().__init__('smooth_transform_publisher_node')
         
         # Declare parameters
-        self.declare_parameter('viewpoints_config', 'config/viewpoints_config.yaml')
+        self.declare_parameter('viewpoints_config', 'config/viewpoints.yaml')
         self.declare_parameter('parent_frame', 'map')
         self.declare_parameter('child_frame', 'camera_viewpoint')
+        self.declare_parameter('publish_rate', 100.0)  # in Hz
         
         # Get parameters
         config_file = self.get_parameter('viewpoints_config').get_parameter_value().string_value
-        package_share_directory = get_package_share_directory('smooth_transform_publisher')
-        self.config_path = os.path.join(package_share_directory, config_file)
+        self.config_path = os.path.join(get_package_share_directory('smooth_transform_publisher'), config_file)
         
         # Initialize components
         self.tf_broadcaster = TransformBroadcaster(self)
-        # self.viewpoint_manager = ViewpointManager(self.config_path)
-        # self.spline_interpolator = SplineInterpolator()  # No arguments needed now
         
+        self.viewpoint_manager = ViewpointManager(self.config_path, self.get_parameter('publish_rate').get_parameter_value().double_value)
+        self.get_logger().info(f'Viewpoints config path: {self.config_path}')
+        self.viewpoint_manager.print_viewpoints()
+        self.positions_spline, self.orientation_spline = self.viewpoint_manager.get_splines()
+        self.start_time = None
+        self.index = 0
+        self.transform = TransformStamped()
+        self.transform.header.frame_id = self.get_parameter('parent_frame').get_parameter_value().string_value
+        self.transform.child_frame_id = self.get_parameter('child_frame').get_parameter_value().string_value
+
         # Load viewpoints and start
         # self.load_viewpoints()
         self.x = 0.0  # Placeholder for x position
@@ -47,40 +54,50 @@ class SmoothTransformPublisherNode(Node):
         
     def publish_transform(self):
         """Publish the current camera transform"""
-        # if not self.viewpoint_manager.is_transitioning():
-        #     return
+        if self.start_time is None:
+            self.start_time = self.get_clock().now()
+
+        elapsed_time = (self.get_clock().now() - self.start_time).nanoseconds / 1e9  # seconds
+
+        try: 
+            current_position = self.positions_spline(elapsed_time)
+            current_orientation = self.orientation_spline(elapsed_time)
             
-        # current_pose = self.viewpoint_manager.get_current_pose()
-        # if current_pose is None:
-        #     return
-        
-        # Create transform message
-        transform = TransformStamped()
-        transform.header.stamp = self.get_clock().now().to_msg()
-        transform.header.frame_id = self.get_parameter('parent_frame').get_parameter_value().string_value
-        transform.child_frame_id = self.get_parameter('child_frame').get_parameter_value().string_value
+            # Create and publish transform
+            transform = TransformStamped()
+            transform.header.stamp = self.get_clock().now().to_msg()
+            transform.header.frame_id = self.get_parameter('parent_frame').get_parameter_value().string_value
+            transform.child_frame_id = self.get_parameter('child_frame').get_parameter_value().string_value
 
-        # Set translation
-        # transform.transform.translation.x = float(current_pose['position'][0])
-        # transform.transform.translation.y = float(current_pose['position'][1])
-        # transform.transform.translation.z = float(current_pose['position'][2])
-        transform.transform.translation.x = self.x
-        self.x += 0.01
-        transform.transform.translation.y = 0.0  # Placeholder
-        transform.transform.translation.z = 0.0  # Placeholder
+            transform.transform.translation.x = float(current_position[0])
+            transform.transform.translation.y = float(current_position[1])
+            transform.transform.translation.z = float(current_position[2])
+            transform.transform.rotation.x = float(current_orientation[0])
+            transform.transform.rotation.y = float(current_orientation[1])
+            transform.transform.rotation.z = float(current_orientation[2])
+            transform.transform.rotation.w = float(current_orientation[3])
 
-        # Set rotation (quaternion)
-        # transform.transform.rotation.x = float(current_pose['orientation'][0])
-        # transform.transform.rotation.y = float(current_pose['orientation'][1])
-        # transform.transform.rotation.z = float(current_pose['orientation'][2])
-        # transform.transform.rotation.w = float(current_pose['orientation'][3])
-        transform.transform.rotation.x = 0.0  # Placeholder
-        transform.transform.rotation.y = 0.0  # Placeholder
-        transform.transform.rotation.z = 0.0  # Placeholder
-        transform.transform.rotation.w = 1.0  # Placeholder
+            self.tf_broadcaster.sendTransform(transform)
         
-        # Publish transform
-        self.tf_broadcaster.sendTransform(transform)
+        except ValueError:
+            self.get_logger().info("Completed all viewpoints.")
+
+        # # Create transform message
+        # self.transform.header.stamp = self.get_clock().now().to_msg()
+
+        # # Set translation
+        # self.transform.transform.translation.x = pos[0]
+        # self.transform.transform.translation.y = pos[1]
+        # self.transform.transform.translation.z = pos[2]
+
+        # # Set rotation (quaternion)
+        # self.transform.transform.rotation.x = quat[0]
+        # self.transform.transform.rotation.y = quat[1]
+        # self.transform.transform.rotation.z = quat[2]
+        # self.transform.transform.rotation.w = quat[3]
+        
+        # # Publish transform
+        # self.tf_broadcaster.sendTransform(self.transform)
 
 def main(args=None):
     rclpy.init(args=args)
